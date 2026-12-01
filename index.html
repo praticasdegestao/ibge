@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Embrapa Mandioca e Fruticultura – Mapeamento dos produtores de dados (IBGE)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+
+<header class="topo">
+  <div class="topo-linha">
+    <div class="marca">
+      <div class="marca-logo">🍍</div>
+      <div>
+        <h1>Embrapa Mandioca e Fruticultura · Mapeamento dos produtores de dados</h1>
+        <p>Resposta institucional única ao questionário IBGE/ENCE (Projeto BRA/23/023). Edite, revise e confirme os ajustes; cada confirmação fica registrada com o nome de quem ajustou.</p>
+      </div>
+    </div>
+    <div class="topo-acoes">
+      <span id="status-db" class="status-db">● conectando…</span>
+    </div>
+  </div>
+
+  <div class="barra-respondente">
+    <label for="nome-respondente">👤 Seu nome</label>
+    <input id="nome-respondente" type="text" placeholder="Quem está ajustando a resposta">
+    <div class="progresso-geral" title="Preenchimento das perguntas visíveis">
+      <div class="progresso-trilha"><div id="progresso-barra" class="progresso-barra"></div></div>
+      <span id="progresso-texto">0%</span>
+    </div>
+    <span id="pendentes" class="modo">Sem alterações pendentes</span>
+    <button class="btn btn-sec" id="btn-descartar" title="Voltar à versão confirmada no banco">↺ Descartar</button>
+    <button class="btn btn-pri" id="btn-revisar">✔ Revisar e confirmar ajustes</button>
+  </div>
+
+  <nav class="menu" id="menu" aria-label="Seções do questionário"></nav>
+</header>
+
+<main id="conteudo">
+  <div id="aviso-offline" class="faixa-aviso" hidden></div>
+  <div id="secoes"></div>
+
+  <!-- ===================== RESULTADOS ===================== -->
+  <section class="secao" id="secao-resultados" data-secao="resultados" hidden>
+    <div class="secao-cabecalho" style="--accent:#0f766e">
+      <div class="secao-icone">📈</div>
+      <div>
+        <h2>Resultados e histórico de ajustes</h2>
+        <p>Resposta oficial da Embrapa Mandioca e Fruticultura, como está confirmada no banco, e o registro de quem ajustou o quê.</p>
+      </div>
+      <div class="secao-acoes">
+        <button class="btn btn-sec" id="btn-atualizar">⟳ Atualizar</button>
+        <button class="btn btn-sec" id="btn-csv">⬇ CSV da resposta</button>
+        <button class="btn btn-sec" id="btn-csv-hist">⬇ CSV do histórico</button>
+      </div>
+    </div>
+
+    <div class="kpis" id="kpis"></div>
+
+    <div class="sub-abas">
+      <button class="sub-aba ativa" data-sub="resposta">📄 Resposta atual</button>
+      <button class="sub-aba" data-sub="historico">🕑 Histórico de ajustes</button>
+      <button class="sub-aba" data-sub="pessoas">👥 Por pessoa</button>
+    </div>
+
+    <div id="sub-resposta" class="cartao">
+      <div class="filtros">
+        <label>Seção <select id="filtro-secao"></select></label>
+        <label class="chk"><input type="checkbox" id="filtro-vazias"> Mostrar perguntas sem resposta</label>
+      </div>
+      <div id="resposta-atual" class="visao-resposta"></div>
+    </div>
+
+    <div id="sub-historico" class="cartao" hidden>
+      <div class="tabela-wrap">
+        <table class="tabela" id="tabela-historico">
+          <thead><tr><th>Data</th><th>Quem ajustou</th><th>Alterações</th><th>Comentário</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="vazio" id="hist-vazio" hidden>Nenhum ajuste confirmado ainda.</p>
+    </div>
+
+    <div id="sub-pessoas" class="cartao" hidden>
+      <div class="tabela-wrap">
+        <table class="tabela" id="tabela-pessoas">
+          <thead><tr><th>Pessoa</th><th>Ajustes confirmados</th><th>Perguntas alteradas</th><th>Último ajuste</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- Modal -->
+<div class="modal" id="modal" hidden>
+  <div class="modal-caixa">
+    <div class="modal-topo">
+      <h3 id="modal-titulo">Detalhes</h3>
+      <button class="btn btn-sec" id="modal-fechar">✕</button>
+    </div>
+    <div class="modal-corpo" id="modal-corpo"></div>
+    <div class="modal-rodape" id="modal-rodape" hidden></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="questionario.js"></script>
+<script src="exemplo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
