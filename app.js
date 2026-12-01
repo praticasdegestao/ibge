@@ -1,6 +1,5 @@
 /* =====================================================================
-   App – resposta única da Embrapa Mandioca e Fruticultura
-   Edição → revisão das alterações → confirmação (com nome) → histórico
+   App – questionários individuais (vários respondentes) + aba Respostas
    ===================================================================== */
 
 // ---------- Configuração do Supabase (projeto "ibge") ----------
@@ -8,8 +7,8 @@ const SUPABASE_URL = "https://wpyqlxjtocydnbpupefm.supabase.co";
 const SUPABASE_KEY = "sb_publishable_Skzrp47NpLRckg4Ayhjg2w_TIevDjBI";
 const TABELA = "respostas_questionario";
 const TABELA_HIST = "historico_ajustes";
-const CHAVE_OFICIAL = "embrapa-mandioca-fruticultura";
-const CHAVE_RASCUNHO = "ibge_cnpmf_rascunho_v2";
+const CHAVE_RASCUNHO = "ibge_cnpmf_rascunho_v3";
+const NOMES_SISTEMA = ["Carga inicial", "Sistema"];
 
 let db = null;
 try {
@@ -18,10 +17,13 @@ try {
 
 // ---------- Estado ----------
 const estado = {
-  registro: null,     // linha oficial no banco
-  base: {},           // respostas confirmadas (versão do banco)
-  respostas: {},      // respostas em edição
+  idAtual: null,      // id da resposta em edição (null = questionário novo)
+  donoAtual: "",      // nome gravado na resposta em edição
+  base: {},           // versão salva da resposta em edição
+  respostas: {},      // versão em edição
+  registros: [],
   historico: [],
+  selecionados: new Set(), vistos: new Set(),
   online: false
 };
 
@@ -33,8 +35,10 @@ const igual = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 const TODAS = SECOES.flatMap(s => s.perguntas.map(p => ({ ...p, secao: s })));
 const PERGUNTAS = TODAS.filter(p => p.type !== "divider");
 const POR_ID = Object.fromEntries(TODAS.map(p => [p.id, p]));
+const CURTO = { inicio: "Início", A: "A", A10: "A·Cont.", B: "B", Bp: "B·Prod.", Bq: "B·Prát.", C: "C", D: "D", E: "E", F: "F" };
+const nomeDe = (r) => (r?.nome_respondente || "").trim() || "(sem nome)";
 
-// ---------- Utilidades de resposta ----------
+// ---------- Utilidades ----------
 function vazio(v) {
   if (v == null) return true;
   if (Array.isArray(v)) return v.length === 0;
@@ -48,10 +52,7 @@ function visivel(p, resp = estado.respostas) {
   return p.cond.in.includes(resp[p.cond.q]);
 }
 function pontuacao(p, resp) {
-  if (p.type === "matrix") {
-    const v = resp[p.id] || {};
-    return p.rows.filter(r => v[r]).length / p.rows.length;
-  }
+  if (p.type === "matrix") { const v = resp[p.id] || {}; return p.rows.filter(r => v[r]).length / p.rows.length; }
   return vazio(resp[p.id]) ? 0 : 1;
 }
 function progresso(resp, secaoId = null) {
@@ -63,6 +64,7 @@ function progresso(resp, secaoId = null) {
   });
   return total ? Math.round((feito / total) * 100) : 0;
 }
+const respondidas = (resp, secaoId = null) => PERGUNTAS.filter(p => (!secaoId || p.secao.id === secaoId) && !vazio(resp[p.id]));
 function formatar(p, resp) {
   const v = resp[p.id];
   if (vazio(v)) return "";
@@ -72,11 +74,8 @@ function formatar(p, resp) {
   if (p.type === "matrix") return p.rows.filter(r => v[r]).map(r => `${r}: ${v[r]}`).join("\n");
   return String(v);
 }
-
-// ---------- Alterações (diferença entre edição e versão confirmada) ----------
 function chavesAlteradas(de = estado.base, para = estado.respostas) {
-  const ks = new Set([...Object.keys(de), ...Object.keys(para)]);
-  return [...ks].filter(k => !igual(de[k], para[k]));
+  return [...new Set([...Object.keys(de), ...Object.keys(para)])].filter(k => !igual(de[k], para[k]));
 }
 function perguntasAlteradas(de = estado.base, para = estado.respostas) {
   const ids = new Set(chavesAlteradas(de, para).map(k => k.replace(/__outro$/, "")));
@@ -94,38 +93,42 @@ function descreverAlteracoes(de, para) {
     return { id: p.id, codigo: p.code, pergunta: p.label, secao: p.secao.titulo, antes, depois };
   });
 }
+function aplicarPatch(resp, patch) {
+  const novo = clone(resp);
+  Object.entries(patch || {}).forEach(([k, v]) => { if (v === null || vazio(v)) delete novo[k]; else novo[k] = v; });
+  return novo;
+}
+function patchAtual() {
+  const patch = {};
+  chavesAlteradas().forEach(k => patch[k] = k in estado.respostas ? estado.respostas[k] : null);
+  return patch;
+}
+function dataBR(d) { return d ? new Date(d).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "–"; }
 
 // ---------- Menu ----------
 function renderMenu() {
   const menu = $("#menu");
   menu.innerHTML = "";
-  [...SECOES, { id: "resultados", titulo: "Resultados", icone: "📈", cor: "#2dd4bf" }].forEach(s => {
+  [...SECOES, { id: "resultados", titulo: "Questionários respondidos", icone: "📋", cor: "#f472b6" }].forEach(s => {
     const b = document.createElement("button");
     b.dataset.secao = s.id;
     b.style.setProperty("--c", s.cor);
     b.innerHTML = s.id !== "resultados"
       ? `<span class="rotulo">${s.icone} ${esc(s.titulo)} <span class="num" data-num="${s.id}"></span><span class="ponto-alt" data-alt="${s.id}" hidden>●</span></span><span class="mini"><i data-mini="${s.id}"></i></span>`
-      : `<span class="rotulo">${s.icone} ${esc(s.titulo)}</span><span class="num" id="num-resultados"></span>`;
+      : `<span class="rotulo">${s.icone} ${esc(s.titulo)} <span class="badge-resp" id="num-resultados"></span></span><span class="sub-resp">ver quem respondeu</span>`;
     b.addEventListener("click", () => irPara(s.id));
     menu.appendChild(b);
   });
-}
-function abrirHistorico() {
-  irPara("resultados");
-  $$(".sub-aba").forEach(x => x.classList.toggle("ativa", x.dataset.sub === "historico"));
-  ["resposta", "historico", "pessoas"].forEach(k => $(`#sub-${k}`).hidden = k !== "historico");
 }
 function irPara(id) {
   $$("#menu button").forEach(b => b.classList.toggle("ativo", b.dataset.secao === id));
   $$(".secao").forEach(s => s.hidden = s.dataset.secao !== id);
   window.scrollTo(0, 0);
-  const btn = $(`#menu button[data-secao="${id}"]`);
-  if (btn) btn.scrollIntoView({ block: "nearest", inline: "center" });
   if (id === "resultados") carregarResultados();
   try { history.replaceState(null, "", "#" + id); } catch (e) { /* ignora */ }
 }
 
-// ---------- Seções e perguntas ----------
+// ---------- Formulário ----------
 function renderSecoes() {
   const raiz = $("#secoes");
   raiz.innerHTML = "";
@@ -140,8 +143,11 @@ function renderSecoes() {
     const nav = document.createElement("div");
     nav.className = "navegacao";
     nav.innerHTML = `<button class="btn" ${ant ? "" : "disabled"} data-ir="${ant ? ant.id : ""}">← ${ant ? esc(ant.titulo) : ""}</button>
-                     <button class="btn" data-ir="${prox ? prox.id : "resultados"}">${prox ? esc(prox.titulo) : "Ver resultados"} →</button>`;
-    nav.addEventListener("click", e => { const b = e.target.closest("[data-ir]"); if (b && b.dataset.ir) irPara(b.dataset.ir); });
+                     ${prox ? `<button class="btn" data-ir="${prox.id}">${esc(prox.titulo)} →</button>` : `<button class="btn btn-fim" data-salvar="1">💾 Salvar minha resposta</button>`}`;
+    nav.addEventListener("click", e => {
+      const b = e.target.closest("[data-ir]"); if (b && b.dataset.ir) irPara(b.dataset.ir);
+      if (e.target.closest("[data-salvar]")) salvar();
+    });
     sec.appendChild(nav);
     raiz.appendChild(sec);
   });
@@ -160,11 +166,10 @@ function renderPergunta(p) {
   el.innerHTML = `
     <div class="cab">
       ${p.code ? `<span class="codigo">${esc(p.code)}</span>` : ""}
-      <div class="titulo">${esc(p.label)}${p.req ? `<span class="estrela" title="Obrigatória no formulário oficial">★</span>` : ""}${p.cond ? `<span class="cond-tag">condicional · ${esc(pai)}</span>` : ""}<span class="alt-tag" hidden>alterada</span></div>
+      <div class="titulo">${esc(p.label)}${p.req ? `<span class="estrela" title="Obrigatória no formulário oficial (aqui é opcional)">★</span>` : ""}${p.cond ? `<span class="cond-tag">condicional · ${esc(pai)}</span>` : ""}<span class="alt-tag" hidden>não salva</span></div>
     </div>
     ${p.help ? `<p class="ajuda">${esc(p.help)}</p>` : ""}
-    <div class="campo"></div>
-    <div class="versao-anterior" hidden></div>`;
+    <div class="campo"></div>`;
   const campo = $(".campo", el);
 
   if (["text", "email"].includes(p.type)) {
@@ -201,12 +206,6 @@ function renderPergunta(p) {
     }));
     $(".limpar", campo).addEventListener("click", () => definir(p.id, {}, true));
   }
-  // desfazer alteração de uma pergunta
-  $(".versao-anterior", el).addEventListener("click", e => {
-    if (!e.target.closest(".desfazer")) return;
-    [p.id, p.id + "__outro"].forEach(k => { if (k in estado.base) estado.respostas[k] = clone(estado.base[k]); else delete estado.respostas[k]; });
-    preencherCampos(); salvarRascunho();
-  });
   return el;
 }
 
@@ -221,9 +220,8 @@ function preencherCampos() {
   PERGUNTAS.forEach(p => {
     const el = $(`[data-qid="${p.id}"]`);
     if (!el) return;
-    if (["text", "email", "textarea"].includes(p.type)) {
-      $(`[name="${p.id}"]`, el).value = r[p.id] || "";
-    } else if (p.type === "radio" || p.type === "checkbox") {
+    if (["text", "email", "textarea"].includes(p.type)) $(`[name="${p.id}"]`, el).value = r[p.id] || "";
+    else if (p.type === "radio" || p.type === "checkbox") {
       const v = r[p.id];
       $$(`input[name="${p.id}"]`, el).forEach(i => { i.checked = Array.isArray(v) ? v.includes(i.value) : v === i.value; });
       const o = $(`input[name="${p.id}__outro"]`, el);
@@ -245,12 +243,9 @@ function atualizarUI() {
     el.hidden = !visivel(p);
     if (p.type === "divider") return;
     el.classList.toggle("respondida", pontuacao(p, r) >= 1);
-    const alt = alteradas.has(p.id);
+    const alt = alteradas.has(p.id) && !!estado.idAtual;
     el.classList.toggle("alterada", alt);
     $(".alt-tag", el).hidden = !alt;
-    const va = $(".versao-anterior", el);
-    va.hidden = !alt;
-    if (alt) va.innerHTML = `<b>Versão confirmada:</b> ${esc(formatar(p, estado.base) || "— (sem resposta)").replace(/\n/g, "<br>")} <button type="button" class="desfazer">↺ desfazer</button>`;
     $$(".opcao", el).forEach(l => l.classList.toggle("marcada", $("input", l).checked));
     if (p.other) {
       const v = r[p.id];
@@ -279,241 +274,320 @@ function atualizarUI() {
     const mini = $(`[data-mini="${s.id}"]`); if (mini) mini.style.width = ps + "%";
     const num = $(`[data-num="${s.id}"]`); if (num) num.textContent = ps + "%";
     const ponto = $(`[data-alt="${s.id}"]`);
-    if (ponto) ponto.hidden = !s.perguntas.some(p => alteradas.has(p.id));
+    if (ponto) ponto.hidden = !(estado.idAtual && s.perguntas.some(p => alteradas.has(p.id)));
   });
+  const modo = $("#modo-edicao");
   const n = alteradas.size;
-  const pend = $("#pendentes");
-  pend.textContent = n ? `${n} pergunta(s) alterada(s) – não confirmadas` : "Sem alterações pendentes";
-  pend.classList.toggle("editando", n > 0);
-  $("#btn-revisar").textContent = n ? `✔ Revisar e confirmar (${n})` : "✔ Revisar e confirmar ajustes";
-  $("#btn-descartar").disabled = n === 0;
+  if (estado.idAtual) {
+    modo.textContent = `Editando: ${estado.donoAtual || "(sem nome)"}${n ? ` · ${n} alteração(ões) não salva(s)` : " · salvo"}`;
+    modo.classList.add("editando");
+  } else {
+    modo.textContent = n ? "Novo questionário · não salvo" : "Novo questionário";
+    modo.classList.remove("editando");
+  }
 }
 
-// ---------- Rascunho local (somente as alterações não confirmadas) ----------
+// ---------- Rascunho local ----------
 function salvarRascunho() {
   try {
-    const patch = {};
-    chavesAlteradas().forEach(k => patch[k] = k in estado.respostas ? estado.respostas[k] : null);
-    localStorage.setItem(CHAVE_RASCUNHO, JSON.stringify({ nome: $("#nome-respondente").value, patch }));
-  } catch (e) { /* armazenamento indisponível */ }
+    localStorage.setItem(CHAVE_RASCUNHO, JSON.stringify({
+      idAtual: estado.idAtual, nome: $("#nome-respondente").value, patch: patchAtual()
+    }));
+  } catch (e) { /* ignora */ }
 }
-function lerRascunho() {
-  try { return JSON.parse(localStorage.getItem(CHAVE_RASCUNHO) || "null"); } catch (e) { return null; }
-}
-function aplicarPatch(resp, patch) {
-  const novo = clone(resp);
-  Object.entries(patch || {}).forEach(([k, v]) => { if (v === null || vazio(v)) delete novo[k]; else novo[k] = v; });
-  return novo;
-}
+function lerRascunho() { try { return JSON.parse(localStorage.getItem(CHAVE_RASCUNHO) || "null"); } catch (e) { return null; } }
 
 // ---------- Banco ----------
-async function carregarOficial() {
-  if (!db) throw new Error("Biblioteca do Supabase não carregada (verifique a internet).");
-  const { data, error } = await db.from(TABELA).select("*").eq("chave", CHAVE_OFICIAL).maybeSingle();
+async function buscarRegistro(id) {
+  const { data, error } = await db.from(TABELA).select("*").eq("id", id).maybeSingle();
   if (error) throw error;
-  if (!data) throw new Error("A resposta da Embrapa Mandioca e Fruticultura não foi encontrada. Execute o script criar_banco_ibge.sql no Supabase.");
   return data;
 }
 
-async function iniciarDados() {
+async function iniciar() {
   const s = $("#status-db");
-  const rasc = lerRascunho();
-  if (rasc?.nome) $("#nome-respondente").value = rasc.nome;
-  try {
-    estado.registro = await carregarOficial();
-    estado.base = clone(estado.registro.respostas);
-    estado.online = true;
-    s.textContent = `● banco conectado · versão de ${dataBR(estado.registro.atualizado_em)}`; s.className = "status-db ok";
-  } catch (e) {
-    console.error(e);
-    estado.base = clone(EXEMPLO);
-    estado.online = false;
-    s.textContent = "● modo offline"; s.className = "status-db erro"; s.title = e.message || String(e);
-    const av = $("#aviso-offline");
-    av.hidden = false;
-    av.innerHTML = `⚠️ <b>Sem acesso ao banco.</b> ${esc(e.message || e)} Você vê a resposta-base e pode editar; as alterações ficam guardadas neste navegador, mas só podem ser confirmadas quando o banco estiver acessível.`;
-  }
-  estado.respostas = aplicarPatch(estado.base, rasc?.patch);
-  preencherCampos();
-  const n = perguntasAlteradas().length;
-  if (n) toast(`${n} alteração(ões) não confirmada(s) foram restauradas deste navegador.`, "ok");
-}
-
-// ---------- Revisão e confirmação ----------
-function abrirModal(titulo, corpo, rodape = null) {
-  $("#modal-titulo").textContent = titulo;
-  $("#modal-corpo").innerHTML = corpo;
-  const r = $("#modal-rodape");
-  r.hidden = !rodape; r.innerHTML = rodape || "";
-  $("#modal").hidden = false;
-}
-function fecharModal() { $("#modal").hidden = true; }
-
-function tabelaAlteracoes(lista) {
-  if (!lista.length) return `<p class="vazio">Nenhuma alteração.</p>`;
-  return `<div class="tabela-wrap"><table class="tabela diff">
-    <thead><tr><th>Pergunta</th><th>Antes</th><th>Depois</th></tr></thead><tbody>
-    ${lista.map(a => `<tr><td><span class="codigo-mini">${esc(a.codigo)}</span>${esc(a.pergunta)}</td>
-      <td class="antes">${esc(a.antes || "—").replace(/\n/g, "<br>")}</td>
-      <td class="depois">${esc(a.depois || "—").replace(/\n/g, "<br>")}</td></tr>`).join("")}
-    </tbody></table></div>`;
-}
-
-function revisar() {
-  const lista = descreverAlteracoes(estado.base, estado.respostas);
-  if (!lista.length) return toast("Não há alterações para confirmar.");
-  const avisoE1b = (() => {
-    const v = estado.respostas.E1b || {};
-    const n = Object.values(v).filter(x => x === "Alta").length;
-    return n > 5 ? `<p class="aviso">Atenção: E1b tem ${n} competências com prioridade “Alta” (o manual permite no máximo 5).</p>` : "";
-  })();
-  abrirModal(`Revisar ajustes · ${lista.length} pergunta(s) alterada(s)`,
-    `<p>Confira as alterações em relação à versão confirmada no banco. Ao confirmar, a resposta oficial da Embrapa Mandioca e Fruticultura é atualizada e o ajuste fica registrado no histórico com o seu nome.</p>
-     ${avisoE1b}
-     ${tabelaAlteracoes(lista)}
-     <div class="confirmacao">
-       <label>Seu nome <input type="text" id="conf-nome" value="${esc($("#nome-respondente").value)}" placeholder="Obrigatório para registrar o ajuste"></label>
-       <label>Comentário ou justificativa (opcional)<textarea id="conf-coment" placeholder="Ex.: atualizei o número de pessoas da equipe conforme o NAE"></textarea></label>
-     </div>`,
-    `<button class="btn btn-sec" id="conf-cancelar">Voltar e continuar editando</button>
-     <button class="btn btn-pri" id="conf-ok" ${estado.online ? "" : "disabled title='Banco indisponível'"}>✔ Confirmar ajuste</button>`);
-  $("#conf-cancelar").onclick = fecharModal;
-  $("#conf-ok").onclick = confirmar;
-}
-
-async function confirmar() {
-  const nome = $("#conf-nome").value.trim();
-  if (!nome) { $("#conf-nome").focus(); return toast("Informe seu nome para registrar o ajuste.", "erro"); }
-  $("#nome-respondente").value = nome;
-  const comentario = $("#conf-coment").value.trim();
-  const btn = $("#conf-ok");
-  btn.disabled = true; btn.textContent = "Confirmando…";
-  try {
-    const chaves = chavesAlteradas();
-    const patch = {};
-    chaves.forEach(k => patch[k] = k in estado.respostas ? estado.respostas[k] : null);
-
-    // Recarrega a versão do banco para não sobrescrever ajustes feitos por outra pessoa
-    const atual = await carregarOficial();
-    const conflitos = chaves.filter(k => !igual(atual.respostas[k], estado.base[k]));
-    if (conflitos.length) {
-      const cods = [...new Set(conflitos.map(k => POR_ID[k.replace(/__outro$/, "")]?.code || k))].join(", ");
-      if (!confirm(`Outra pessoa alterou ${cods} depois que você abriu a página. Sua versão vai substituir a dela nessas perguntas. Continuar?`)) {
-        btn.disabled = false; btn.textContent = "✔ Confirmar ajuste"; return;
+  if (!db) {
+    s.textContent = "● sem conexão"; s.className = "status-db erro";
+    avisoBanco("Biblioteca do Supabase não carregada. Verifique a internet: você pode preencher, mas só poderá salvar com conexão.");
+  } else {
+    const { data, error } = await db.from(TABELA).select("id, chave");
+    if (error) {
+      s.textContent = "● banco com erro"; s.className = "status-db erro"; s.title = error.message;
+      avisoBanco(`Erro ao acessar o banco: ${error.message}`);
+    } else {
+      estado.online = true;
+      atualizarStatus(data.length);
+      if (data.some(r => r.chave === "embrapa-mandioca-fruticultura")) {
+        avisoBanco("O banco ainda está na versão anterior (resposta única). Execute o script <b>criar_banco_ibge.sql</b> atualizado no SQL Editor do Supabase para liberar novos questionários.", true);
       }
     }
-    const novo = aplicarPatch(atual.respostas, patch);
-    const alteracoes = descreverAlteracoes(atual.respostas, novo);
+  }
+  const rasc = lerRascunho();
+  if (rasc) {
+    $("#nome-respondente").value = rasc.nome || "";
+    if (rasc.idAtual && estado.online) {
+      try {
+        const reg = await buscarRegistro(rasc.idAtual);
+        if (reg) { estado.idAtual = reg.id; estado.donoAtual = nomeDe(reg); estado.base = clone(reg.respostas); }
+      } catch (e) { console.error(e); }
+    }
+    estado.respostas = aplicarPatch(estado.base, rasc.patch);
+  }
+  preencherCampos();
+  if (perguntasAlteradas().length) toast("Seu preenchimento não salvo foi restaurado deste navegador.", "ok");
+}
+function avisoBanco(html, isHtml = false) {
+  const av = $("#aviso-banco");
+  av.hidden = false;
+  av.innerHTML = "⚠️ " + (isHtml ? html : esc(html));
+}
+function atualizarStatus(n) {
+  const s = $("#status-db");
+  s.textContent = `● banco conectado · ${n} questionário(s)`; s.className = "status-db ok";
+  $("#num-resultados").textContent = n ? String(n) : "";
+}
 
-    const up = await db.from(TABELA).update({
-      respostas: novo,
-      nome_respondente: nome,
-      instituicao: novo.A1 || null,
-      unidade: novo.A2 || null,
-      percentual: progresso(novo),
+async function salvar() {
+  if (!estado.online) return toast("Sem acesso ao banco: não foi possível salvar. Seu preenchimento continua guardado neste navegador.", "erro");
+  const nome = $("#nome-respondente").value.trim();
+  if (!nome && !confirm("O nome do respondente está em branco. Salvar mesmo assim?")) return;
+  if (estado.idAtual && !perguntasAlteradas().length && nome === estado.donoAtual) return toast("Nada novo para salvar.");
+  if (!estado.idAtual && !Object.keys(estado.respostas).length && !confirm("O questionário está em branco. Salvar mesmo assim?")) return;
+  if (estado.idAtual && nome && estado.donoAtual && nome !== estado.donoAtual && estado.donoAtual !== "(sem nome)" &&
+      !confirm(`Esta é a resposta de ${estado.donoAtual}. Gravar suas alterações nela e mudar o nome para “${nome}”?\n\nPara criar a sua própria resposta a partir desta, cancele e use “Novo questionário”.`)) return;
+
+  const btn = $("#btn-salvar");
+  btn.disabled = true; btn.textContent = "Salvando…";
+  try {
+    const patch = patchAtual();
+    let anterior = {}, novo, reg;
+    if (estado.idAtual) {
+      const atual = await buscarRegistro(estado.idAtual);
+      if (!atual) throw new Error("A resposta que você estava editando não existe mais no banco.");
+      const conflitos = Object.keys(patch).filter(k => !igual(atual.respostas[k], estado.base[k]));
+      if (conflitos.length) {
+        const cods = [...new Set(conflitos.map(k => POR_ID[k.replace(/__outro$/, "")]?.code || k))].join(", ");
+        if (!confirm(`Outra pessoa alterou ${cods} nesta resposta depois que você a abriu. Sua versão vai substituir essas perguntas. Continuar?`)) return;
+      }
+      anterior = atual.respostas || {};
+      novo = aplicarPatch(anterior, patch);
+    } else {
+      novo = clone(estado.respostas);
+    }
+    const linha = {
+      nome_respondente: nome || null,
+      instituicao: novo.A1 || null, unidade: novo.A2 || null,
+      respostas: novo, percentual: progresso(novo),
       secoes_preenchidas: SECOES.filter(s => progresso(novo, s.id) > 0).map(s => s.id)
-    }).eq("id", atual.id).select().single();
-    if (up.error) throw up.error;
+    };
+    const res = estado.idAtual
+      ? await db.from(TABELA).update(linha).eq("id", estado.idAtual).select().single()
+      : await db.from(TABELA).insert(linha).select().single();
+    if (res.error) throw res.error;
+    reg = res.data;
 
+    const alteracoes = descreverAlteracoes(anterior, novo);
     const hist = await db.from(TABELA_HIST).insert({
-      resposta_id: atual.id, nome_respondente: nome, comentario: comentario || null,
+      resposta_id: reg.id, nome_respondente: nome || null,
+      comentario: estado.idAtual ? "Atualização da resposta" : "Primeiro envio",
       alteracoes, qtd_alteracoes: alteracoes.length, respostas_depois: novo
     });
-    if (hist.error) toast("Resposta atualizada, mas o histórico não foi gravado: " + hist.error.message, "erro");
+    if (hist.error) console.warn("Histórico não gravado:", hist.error.message);
 
-    estado.registro = up.data;
-    estado.base = clone(novo);
-    estado.respostas = clone(novo);
-    salvarRascunho();
-    preencherCampos();
-    fecharModal();
-    $("#status-db").textContent = `● banco conectado · versão de ${dataBR(up.data.atualizado_em)}`;
-    if (!hist.error) toast(`Ajuste confirmado por ${nome} (${alteracoes.length} pergunta(s)) ✔`, "ok");
+    const primeiro = !estado.idAtual;
+    estado.idAtual = reg.id; estado.donoAtual = nomeDe(reg);
+    estado.base = clone(novo); estado.respostas = clone(novo);
+    salvarRascunho(); preencherCampos();
+    toast(primeiro ? `Questionário de ${estado.donoAtual} salvo ✔ Ele já aparece em “Questionários respondidos”.` : "Alterações salvas ✔", "ok");
+    const { count } = await db.from(TABELA).select("id", { count: "exact", head: true });
+    if (count != null) atualizarStatus(count);
   } catch (e) {
     console.error(e);
-    toast("Erro ao confirmar: " + (e.message || e), "erro");
-    btn.disabled = false; btn.textContent = "✔ Confirmar ajuste";
+    toast("Erro ao salvar: " + (e.message || e), "erro");
+  } finally {
+    btn.disabled = false; btn.textContent = "💾 Salvar minha resposta";
   }
 }
 
-function descartar() {
-  const n = perguntasAlteradas().length;
-  if (!n || !confirm(`Descartar ${n} alteração(ões) não confirmada(s) e voltar à versão do banco?`)) return;
-  estado.respostas = clone(estado.base);
+function novoQuestionario() {
+  if (perguntasAlteradas().length && !confirm("Há alterações não salvas. Descartá-las e começar um questionário em branco?")) return;
+  estado.idAtual = null; estado.donoAtual = ""; estado.base = {}; estado.respostas = {};
+  $("#nome-respondente").value = "";
   preencherCampos(); salvarRascunho();
-  toast("Alterações descartadas.");
+  irPara(SECOES[0].id);
+  $("#nome-respondente").focus();
 }
 
-// ---------- Resultados ----------
-function dataBR(d) { return d ? new Date(d).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "–"; }
+function editarRegistro(id) {
+  const r = estado.registros.find(x => x.id === id);
+  if (!r) return;
+  if (perguntasAlteradas().length && estado.idAtual !== id && !confirm("Há alterações não salvas no formulário. Descartá-las e abrir esta resposta?")) return;
+  estado.idAtual = r.id; estado.donoAtual = nomeDe(r);
+  estado.base = clone(r.respostas); estado.respostas = clone(r.respostas);
+  $("#nome-respondente").value = r.nome_respondente || "";
+  preencherCampos(); salvarRascunho(); fecharModal();
+  irPara(SECOES[1].id);
+  toast(`Editando a resposta de ${estado.donoAtual}`, "ok");
+}
 
+// ---------- Aba Respostas ----------
 async function carregarResultados() {
-  if (estado.online) {
-    try {
-      estado.registro = await carregarOficial();
-      // atualiza a base sem perder o que está sendo editado
-      const patch = {};
-      chavesAlteradas().forEach(k => patch[k] = k in estado.respostas ? estado.respostas[k] : null);
-      estado.base = clone(estado.registro.respostas);
-      estado.respostas = aplicarPatch(estado.base, patch);
-      preencherCampos();
-      const { data, error } = await db.from(TABELA_HIST).select("*").eq("resposta_id", estado.registro.id).order("criado_em", { ascending: false });
-      if (error) throw error;
-      estado.historico = data || [];
-    } catch (e) { toast("Erro ao carregar resultados: " + (e.message || e), "erro"); }
-  }
+  if (!estado.online) { renderResultados(); return; }
+  const [r1, r2] = await Promise.all([
+    db.from(TABELA).select("*").order("atualizado_em", { ascending: false }),
+    db.from(TABELA_HIST).select("*").order("criado_em", { ascending: false })
+  ]);
+  if (r1.error) return toast("Erro ao carregar respostas: " + r1.error.message, "erro");
+  estado.registros = r1.data || [];
+  estado.historico = r2.error ? [] : (r2.data || []);
+  estado.registros.forEach(r => { if (!estado.vistos.has(r.id)) { estado.vistos.add(r.id); estado.selecionados.add(r.id); } });
+  atualizarStatus(estado.registros.length);
   renderResultados();
 }
 
 function renderResultados() {
-  const base = estado.base, hist = estado.historico;
-  const pessoas = {};
-  hist.forEach(h => {
-    const nome = h.nome_respondente || "(sem nome)";
-    if (["Carga inicial", "Sistema"].includes(nome)) return;
-    pessoas[nome] ??= { ajustes: 0, perguntas: new Set(), ultimo: h.criado_em };
-    pessoas[nome].ajustes++;
-    (h.alteracoes || []).forEach(a => pessoas[nome].perguntas.add(a.codigo));
-    if (h.criado_em > pessoas[nome].ultimo) pessoas[nome].ultimo = h.criado_em;
-  });
-  const ult = hist[0];
-  $("#num-resultados").textContent = hist.length ? `${hist.length} ajuste(s)` : "";
+  const regs = estado.registros;
+  const total = PERGUNTAS.length;
+  const cobertas = PERGUNTAS.filter(p => regs.some(r => !vazio((r.respostas || {})[p.id]))).length;
+  const media = regs.length ? Math.round(regs.reduce((a, r) => a + progresso(r.respostas || {}), 0) / regs.length) : 0;
   $("#kpis").innerHTML = [
-    ["Preenchimento da resposta oficial", progresso(base) + "%", "#22c55e"],
-    ["Ajustes confirmados", hist.length, "#6366f1"],
-    ["Pessoas que ajustaram", Object.keys(pessoas).length, "#0ea5e9"],
-    ["Último ajuste", ult ? `${ult.nome_respondente || "(sem nome)"} · ${dataBR(ult.criado_em)}` : "–", "#f59e0b"],
-    ["Alterações não confirmadas (neste navegador)", perguntasAlteradas().length, "#ef4444"]
+    ["Questionários respondidos", regs.length, "#6366f1"],
+    ["Preenchimento médio", media + "%", "#22c55e"],
+    ["Perguntas com ao menos 1 resposta", `${cobertas} de ${total}`, "#0ea5e9"],
+    ["Perguntas com divergência", contarDivergencias(regs), "#ef4444"],
+    ["Última atualização", regs[0] ? `${nomeDe(regs[0])} · ${dataBR(regs[0].atualizado_em)}` : "–", "#f59e0b"]
   ].map(([r, v, c]) => `<div class="kpi" style="--k:${c}"><div class="v">${esc(v)}</div><div class="r">${esc(r)}</div></div>`).join("");
-
-  // Resposta atual
-  const sel = $("#filtro-secao");
-  if (!sel.options.length) sel.innerHTML = `<option value="">Todas</option>` + SECOES.map(s => `<option value="${s.id}">${esc(s.titulo)}</option>`).join("");
-  renderRespostaAtual();
-
-  // Histórico
-  const selP = $("#filtro-pessoa"), atualP = selP.value;
-  const nomes = [...new Set(hist.map(h => h.nome_respondente || "(sem nome)"))].sort((a, b) => a.localeCompare(b, "pt-BR"));
-  selP.innerHTML = `<option value="">Todas</option>` + nomes.map(n => `<option ${n === atualP ? "selected" : ""}>${esc(n)}</option>`).join("");
-  renderHistorico();
-
-  // Por pessoa
-  $("#tabela-pessoas tbody").innerHTML = Object.entries(pessoas).sort((a, b) => b[1].ajustes - a[1].ajustes).map(([n, p]) =>
-    `<tr><td class="nome">${esc(n)}</td><td>${p.ajustes}</td><td><small>${esc([...p.perguntas].join(", "))}</small></td><td>${dataBR(p.ultimo)}</td></tr>`).join("")
-    || `<tr><td colspan="4" class="vazio">Nenhum ajuste confirmado ainda.</td></tr>`;
+  renderResumo(); renderCobertura(); prepararComparativo(); prepararHistorico();
 }
 
-const SISTEMA = ["Carga inicial", "Sistema"];
+function corPct(p) {
+  if (p === 0) return "#f1f5f9";
+  const h = Math.round(25 + (p / 100) * 115); // laranja → verde
+  return `hsl(${h} 75% ${92 - p * 0.32}%)`;
+}
+function renderResumo() {
+  const regs = estado.registros;
+  const t = $("#tabela-resumo");
+  $("#resumo-vazio").hidden = regs.length > 0;
+  if (!regs.length) { t.innerHTML = ""; return; }
+  t.innerHTML = `<thead><tr><th>Respondente</th>${SECOES.map(s => `<th class="c" title="${esc(s.titulo)}">${s.icone}<br>${esc(CURTO[s.id] || s.id)}</th>`).join("")}
+      <th class="c">Total</th><th class="c">Respondidas</th><th>Atualizado</th><th></th></tr></thead>
+    <tbody>${regs.map(r => {
+      const resp = r.respostas || {};
+      const tot = progresso(resp);
+      return `<tr>
+        <td><button class="link-nome" data-ver="${r.id}">${esc(nomeDe(r))}</button>${r.id === estado.idAtual ? ' <span class="tag tag-unico">em edição</span>' : ""}
+            ${resp.A2 || resp.A1 ? `<small class="sub" title="${esc(resp.A2 || resp.A1)}">${esc(resp.A2 || resp.A1)}</small>` : ""}</td>
+        ${SECOES.map(s => {
+          const pct = progresso(resp, s.id);
+          const cods = respondidas(resp, s.id).map(p => p.code);
+          return `<td class="c celula" style="background:${corPct(pct)}" title="${esc(s.titulo)}: ${cods.length ? esc(cods.join(", ")) : "nenhuma resposta"}">${pct}%</td>`;
+        }).join("")}
+        <td class="c"><div class="barra-pct"><span class="t"><i style="width:${tot}%"></i></span>${tot}%</div></td>
+        <td class="c"><b>${respondidas(resp).length}</b>/${PERGUNTAS.length}</td>
+        <td class="data">${dataBR(r.atualizado_em).replace(", ", "<br>")}</td>
+        <td class="acoes"><button class="btn btn-sec btn-mini" data-ver="${r.id}" title="Ver resposta completa">👁</button>
+            <button class="btn btn-sec btn-mini" data-editar="${r.id}" title="Editar esta resposta">✏️</button></td></tr>`;
+    }).join("")}</tbody>`;
+}
+
+function renderCobertura() {
+  const regs = estado.registros;
+  const n = regs.length;
+  $("#cobertura").innerHTML = !n ? `<p class="vazio">Nenhum questionário salvo ainda.</p>` : SECOES.map(s => {
+    const ps = s.perguntas.filter(p => p.type !== "divider");
+    return `<div class="cob-secao"><h4 style="color:${s.cor}">${s.icone} ${esc(s.titulo)}</h4><div class="chips">${ps.map(p => {
+      const quem = regs.filter(r => !vazio((r.respostas || {})[p.id])).map(nomeDe);
+      const pct = Math.round(quem.length / n * 100);
+      return `<span class="chip" style="background:${corPct(pct)}" title="${esc(p.code)} – ${esc(p.label)}\n${quem.length ? "Responderam: " + esc(quem.join(", ")) : "Ninguém respondeu"}">${esc(p.code)} <b>${quem.length}</b></span>`;
+    }).join("")}</div></div>`;
+  }).join("");
+}
+
+function verRegistro(id) {
+  const r = estado.registros.find(x => x.id === id);
+  if (!r) return;
+  const resp = r.respostas || {};
+  const corpo = `<div class="ficha">
+      <span>📅 Atualizado em ${dataBR(r.atualizado_em)}</span>
+      <span>✅ ${respondidas(resp).length} de ${PERGUNTAS.length} perguntas respondidas · ${progresso(resp)}%</span>
+    </div>` + (SECOES.map(s => {
+    const itens = s.perguntas.filter(p => p.type !== "divider" && visivel(p, resp) && !vazio(resp[p.id]));
+    if (!itens.length) return `<h4 style="background:${s.cor}">${s.icone} ${esc(s.titulo)} · 0%</h4><p class="nulo" style="padding:4px 8px">Nenhuma resposta nesta seção.</p>`;
+    return `<h4 style="background:${s.cor}">${s.icone} ${esc(s.titulo)} · ${progresso(resp, s.id)}%</h4><dl>${itens.map(p =>
+      `<dt><b>${esc(p.code)}</b> ${esc(p.label)}</dt><dd>${esc(formatar(p, resp))}</dd>`).join("")}</dl>`;
+  }).join(""));
+  abrirModal(`Resposta de ${nomeDe(r)}`, corpo,
+    `<button class="btn btn-sec" id="m-csv">⬇ CSV desta resposta</button><button class="btn btn-pri" id="m-editar">✏️ Editar esta resposta</button>`);
+  $("#m-editar").onclick = () => editarRegistro(id);
+  $("#m-csv").onclick = () => exportarCSV([r]);
+}
+
+// Comparativo
+function linhasComparativo() {
+  const linhas = [];
+  PERGUNTAS.forEach(p => {
+    if (p.type === "matrix") p.rows.forEach(r => linhas.push({ p, rotulo: r, valor: resp => (resp[p.id] || {})[r] || "" }));
+    else linhas.push({ p, rotulo: p.label, valor: resp => formatar(p, resp) });
+  });
+  return linhas;
+}
+function situacao(vals) {
+  const pre = vals.filter(v => v !== "");
+  if (!pre.length) return "";
+  if (pre.length === 1) return "unico";
+  return new Set(pre.map(v => v.trim().toLowerCase())).size === 1 ? "ok" : "div";
+}
+function contarDivergencias(regs) {
+  if (regs.length < 2) return 0;
+  const ids = new Set();
+  linhasComparativo().forEach(l => { if (situacao(regs.map(r => l.valor(r.respostas || {}))) === "div") ids.add(l.p.id); });
+  return ids.size;
+}
+function prepararComparativo() {
+  const sel = $("#filtro-secao-comp");
+  if (!sel.options.length) sel.innerHTML = `<option value="">Todas</option>` + SECOES.map(s => `<option value="${s.id}">${esc(s.titulo)}</option>`).join("");
+  $("#escolha-respondentes").innerHTML = estado.registros.map(r =>
+    `<label><input type="checkbox" data-resp="${r.id}" ${estado.selecionados.has(r.id) ? "checked" : ""}> ${esc(nomeDe(r))}</label>`).join("");
+  renderComparativo();
+}
+function renderComparativo() {
+  const regs = estado.registros.filter(r => estado.selecionados.has(r.id));
+  const fSec = $("#filtro-secao-comp").value, soDiv = $("#filtro-divergentes").checked;
+  const t = $("#tabela-comparativo");
+  if (!regs.length) { t.innerHTML = `<tr><td class="vazio">Selecione ao menos um respondente.</td></tr>`; return; }
+  let html = `<thead><tr><th>Pergunta</th>${regs.map(r => `<th>${esc(nomeDe(r))}</th>`).join("")}</tr></thead><tbody>`;
+  let ant = null, linhas = 0;
+  linhasComparativo().forEach(l => {
+    if (fSec && l.p.secao.id !== fSec) return;
+    const vals = regs.map(r => l.valor(r.respostas || {}));
+    const sit = situacao(vals);
+    if (!sit || (soDiv && sit !== "div")) return;
+    if (l.p.secao.id !== ant) { ant = l.p.secao.id; html += `<tr class="secao-linha"><td colspan="${regs.length + 1}" style="background:${l.p.secao.cor}">${l.p.secao.icone} ${esc(l.p.secao.titulo)}</td></tr>`; }
+    linhas++;
+    html += `<tr class="${sit}"><td class="q"><span class="c">${esc(l.p.code)}</span>${esc(l.rotulo)}</td>${vals.map(v =>
+      `<td>${v ? esc(v).replace(/\n/g, "<br>") : '<span class="nulo">—</span>'}</td>`).join("")}</tr>`;
+  });
+  t.innerHTML = html + "</tbody>" + (linhas ? "" : `<tr><td class="vazio" colspan="${regs.length + 1}">Nada a exibir com os filtros atuais.</td></tr>`);
+}
+
+// Histórico
+function prepararHistorico() {
+  const sel = $("#filtro-pessoa"), atual = sel.value;
+  const nomes = [...new Set(estado.historico.map(h => h.nome_respondente || "(sem nome)"))].sort((a, b) => a.localeCompare(b, "pt-BR"));
+  sel.innerHTML = `<option value="">Todos</option>` + nomes.map(n => `<option ${n === atual ? "selected" : ""}>${esc(n)}</option>`).join("");
+  renderHistorico();
+}
 function renderHistorico() {
   const pessoa = $("#filtro-pessoa").value;
   const cod = $("#filtro-codigo").value.trim().toLowerCase().replace(/\s+/g, "");
-  const de = $("#filtro-de").value, ate = $("#filtro-ate").value;
-  const semSistema = $("#filtro-sistema").checked;
+  const de = $("#filtro-de").value, ate = $("#filtro-ate").value, semSis = $("#filtro-sistema").checked;
+  const dono = Object.fromEntries(estado.registros.map(r => [r.id, nomeDe(r)]));
   const lista = estado.historico.filter(h => {
     const nome = h.nome_respondente || "(sem nome)";
-    const dia = new Date(h.criado_em).toLocaleDateString("sv-SE");   // AAAA-MM-DD no fuso local
+    const dia = new Date(h.criado_em).toLocaleDateString("sv-SE");
     if (pessoa && nome !== pessoa) return false;
-    if (semSistema && SISTEMA.includes(nome)) return false;
+    if (semSis && NOMES_SISTEMA.includes(nome)) return false;
     if (de && dia < de) return false;
     if (ate && dia > ate) return false;
     if (cod && !cod.split(",").some(c => c && (h.alteracoes || []).some(a => String(a.codigo).toLowerCase().startsWith(c)))) return false;
@@ -522,94 +596,84 @@ function renderHistorico() {
   $("#tabela-historico tbody").innerHTML = lista.map(h => `<tr>
       <td>${dataBR(h.criado_em)}</td>
       <td class="nome">${esc(h.nome_respondente || "(sem nome)")}</td>
+      <td>${esc(dono[h.resposta_id] || "—")}</td>
       <td>${h.qtd_alteracoes ?? (h.alteracoes || []).length} · <small>${esc((h.alteracoes || []).slice(0, 8).map(a => a.codigo).join(", "))}${(h.alteracoes || []).length > 8 ? "…" : ""}</small></td>
       <td>${esc(h.comentario || "")}</td>
       <td class="acoes"><button class="btn btn-sec btn-mini" data-hist="${h.id}">👁 Detalhes</button></td></tr>`).join("");
-  const vazio = $("#hist-vazio");
-  vazio.hidden = lista.length > 0;
-  vazio.textContent = estado.historico.length ? "Nenhum ajuste com os filtros atuais." : (estado.online ? "Nenhum ajuste confirmado ainda." : "Histórico indisponível: sem acesso ao banco.");
+  $("#hist-vazio").hidden = lista.length > 0;
 }
-
-function renderRespostaAtual() {
-  const base = estado.base;
-  const fSec = $("#filtro-secao").value;
-  const vazias = $("#filtro-vazias").checked;
-  // quem alterou cada pergunta por último
-  const autor = {};
-  [...estado.historico].reverse().forEach(h => (h.alteracoes || []).forEach(a => autor[a.id] = `${h.nome_respondente || "(sem nome)"}, ${dataBR(h.criado_em)}`));
-  $("#resposta-atual").innerHTML = SECOES.filter(s => !fSec || s.id === fSec).map(s => {
-    const itens = s.perguntas.filter(p => p.type !== "divider" && visivel(p, base) && (vazias || !vazio(base[p.id])));
-    if (!itens.length) return "";
-    return `<h4 style="background:${s.cor}">${s.icone} ${esc(s.titulo)} · ${progresso(base, s.id)}%</h4><dl>${itens.map(p =>
-      `<dt><b>${esc(p.code)}</b> ${esc(p.label)}${autor[p.id] ? `<span class="autor">ajustado por ${esc(autor[p.id])}</span>` : ""}</dt>
-       <dd>${esc(formatar(p, base)) || '<span class="nulo">— sem resposta</span>'}</dd>`).join("")}</dl>`;
-  }).join("") || `<p class="vazio">Nada a exibir.</p>`;
-}
-
 function verHistorico(id) {
   const h = estado.historico.find(x => x.id === id);
   if (!h) return;
-  abrirModal(`Ajuste de ${h.nome_respondente || "(sem nome)"} · ${dataBR(h.criado_em)}`,
-    `${h.comentario ? `<p class="comentario">💬 ${esc(h.comentario)}</p>` : ""}${tabelaAlteracoes(h.alteracoes || [])}`);
+  const lista = h.alteracoes || [];
+  abrirModal(`${h.nome_respondente || "(sem nome)"} · ${dataBR(h.criado_em)}`,
+    `${h.comentario ? `<p class="comentario">💬 ${esc(h.comentario)}</p>` : ""}` + (lista.length ? `<div class="tabela-wrap"><table class="tabela diff">
+      <thead><tr><th>Pergunta</th><th>Antes</th><th>Depois</th></tr></thead><tbody>
+      ${lista.map(a => `<tr><td><span class="codigo-mini">${esc(a.codigo)}</span>${esc(a.pergunta)}</td>
+        <td class="antes">${esc(a.antes || "—").replace(/\n/g, "<br>")}</td><td class="depois">${esc(a.depois || "—").replace(/\n/g, "<br>")}</td></tr>`).join("")}
+      </tbody></table></div>` : `<p class="vazio">Registro sem alterações detalhadas.</p>`));
 }
 
 // ---------- Exportação ----------
-function baixarCSV(nome, linhas) {
+function exportarCSV(regs = estado.registros) {
+  if (!regs.length) return toast("Não há respostas para exportar.", "erro");
+  const linhas = linhasComparativo();
   const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const blob = new Blob(["﻿" + linhas.map(l => l.map(q).join(";")).join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const cab = ["respondente", "atualizado_em", "percentual", ...linhas.map(l => l.p.type === "matrix" ? `${l.p.code} | ${l.rotulo}` : `${l.p.code} | ${l.p.label}`)];
+  const corpo = regs.map(r => [nomeDe(r), dataBR(r.atualizado_em), progresso(r.respostas || {}), ...linhas.map(l => l.valor(r.respostas || {}))].map(q).join(";"));
+  const blob = new Blob(["﻿" + [cab.map(q).join(";"), ...corpo].join("\r\n")], { type: "text/csv;charset=utf-8" });
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob); a.download = nome; a.click();
+  a.href = URL.createObjectURL(blob);
+  a.download = regs.length === 1 ? `resposta_${nomeDe(regs[0]).replace(/\W+/g, "_")}.csv` : `respostas_questionario_ibge_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-function exportarResposta() {
-  const linhas = [["seção", "código", "pergunta", "resposta"]];
-  PERGUNTAS.forEach(p => {
-    if (!visivel(p, estado.base)) return;
-    if (p.type === "matrix") p.rows.forEach(r => linhas.push([p.secao.titulo, p.code, `${p.label} – ${r}`, (estado.base[p.id] || {})[r] || ""]));
-    else linhas.push([p.secao.titulo, p.code, p.label, formatar(p, estado.base)]);
-  });
-  baixarCSV(`resposta_embrapa_mandioca_fruticultura_${new Date().toISOString().slice(0, 10)}.csv`, linhas);
-}
-function exportarHistorico() {
-  if (!estado.historico.length) return toast("Não há ajustes no histórico.", "erro");
-  const linhas = [["data", "quem ajustou", "comentário", "código", "pergunta", "antes", "depois"]];
-  estado.historico.forEach(h => (h.alteracoes || []).forEach(a =>
-    linhas.push([dataBR(h.criado_em), h.nome_respondente, h.comentario, a.codigo, a.pergunta, a.antes, a.depois])));
-  baixarCSV(`historico_ajustes_${new Date().toISOString().slice(0, 10)}.csv`, linhas);
-}
 
-// ---------- Toast ----------
+// ---------- Modal e toast ----------
+function abrirModal(titulo, corpo, rodape = null) {
+  $("#modal-titulo").textContent = titulo;
+  $("#modal-corpo").innerHTML = corpo;
+  const r = $("#modal-rodape"); r.hidden = !rodape; r.innerHTML = rodape || "";
+  $("#modal").hidden = false;
+}
+function fecharModal() { $("#modal").hidden = true; }
 let tTimer;
 function toast(msg, tipo = "") {
   const t = $("#toast");
   t.textContent = msg; t.className = "toast on " + tipo;
-  clearTimeout(tTimer); tTimer = setTimeout(() => t.className = "toast", 3600);
+  clearTimeout(tTimer); tTimer = setTimeout(() => t.className = "toast", 4000);
 }
 
 // ---------- Eventos ----------
 function ligarEventos() {
-  $("#btn-revisar").addEventListener("click", revisar);
-  $("#btn-descartar").addEventListener("click", descartar);
-  $("#btn-historico").addEventListener("click", abrirHistorico);
-  ["#filtro-pessoa", "#filtro-codigo", "#filtro-de", "#filtro-ate", "#filtro-sistema"].forEach(id =>
-    $(id).addEventListener(id === "#filtro-codigo" ? "input" : "change", renderHistorico));
-  $("#nome-respondente").addEventListener("input", salvarRascunho);
+  $("#btn-salvar").addEventListener("click", salvar);
+  $("#btn-novo").addEventListener("click", novoQuestionario);
+  $("#nome-respondente").addEventListener("input", () => { salvarRascunho(); });
   $("#btn-atualizar").addEventListener("click", carregarResultados);
-  $("#btn-csv").addEventListener("click", exportarResposta);
-  $("#btn-csv-hist").addEventListener("click", exportarHistorico);
-  $("#filtro-secao").addEventListener("change", renderRespostaAtual);
-  $("#filtro-vazias").addEventListener("change", renderRespostaAtual);
+  $("#btn-csv").addEventListener("click", () => exportarCSV());
   $$(".sub-aba").forEach(b => b.addEventListener("click", () => {
     $$(".sub-aba").forEach(x => x.classList.toggle("ativa", x === b));
-    ["resposta", "historico", "pessoas"].forEach(k => $(`#sub-${k}`).hidden = b.dataset.sub !== k);
+    ["resumo", "cobertura", "comparativo", "historico"].forEach(k => $(`#sub-${k}`).hidden = b.dataset.sub !== k);
   }));
+  $("#tabela-resumo").addEventListener("click", e => {
+    const v = e.target.closest("[data-ver]"), ed = e.target.closest("[data-editar]");
+    if (v) verRegistro(v.dataset.ver);
+    if (ed) editarRegistro(ed.dataset.editar);
+  });
+  $("#filtro-secao-comp").addEventListener("change", renderComparativo);
+  $("#filtro-divergentes").addEventListener("change", renderComparativo);
+  $("#escolha-respondentes").addEventListener("change", e => {
+    const id = e.target.dataset.resp; if (!id) return;
+    e.target.checked ? estado.selecionados.add(id) : estado.selecionados.delete(id);
+    renderComparativo();
+  });
+  ["#filtro-pessoa", "#filtro-codigo", "#filtro-de", "#filtro-ate", "#filtro-sistema"].forEach(id =>
+    $(id).addEventListener(id === "#filtro-codigo" ? "input" : "change", renderHistorico));
   $("#tabela-historico").addEventListener("click", e => { const b = e.target.closest("[data-hist]"); if (b) verHistorico(b.dataset.hist); });
   $("#modal-fechar").addEventListener("click", fecharModal);
   $("#modal").addEventListener("click", e => { if (e.target.id === "modal") fecharModal(); });
   document.addEventListener("keydown", e => { if (e.key === "Escape") fecharModal(); });
-  window.addEventListener("beforeunload", e => {
-    if (perguntasAlteradas().length) { e.preventDefault(); e.returnValue = ""; }
-  });
+  window.addEventListener("beforeunload", e => { if (perguntasAlteradas().length && estado.idAtual) { e.preventDefault(); e.returnValue = ""; } });
 }
 
 // ---------- Inicialização ----------
@@ -617,4 +681,4 @@ renderMenu();
 renderSecoes();
 ligarEventos();
 const inicial = location.hash.slice(1);
-iniciarDados().finally(() => irPara([...SECOES.map(s => s.id), "resultados"].includes(inicial) ? inicial : SECOES[1].id));
+iniciar().finally(() => irPara([...SECOES.map(s => s.id), "resultados"].includes(inicial) ? inicial : SECOES[0].id));

@@ -1,26 +1,26 @@
-# Questionário IBGE – resposta da Embrapa Mandioca e Fruticultura
+# Questionário IBGE – Embrapa Mandioca e Fruticultura (versão 3: vários respondentes)
 
-A página mantém uma única resposta: a resposta institucional da Embrapa Mandioca e Fruticultura. Cada pessoa da equipe pode editá-la. Os ajustes só passam a valer depois de revisados e confirmados, e cada confirmação fica registrada no histórico com o nome de quem ajustou.
+Cada colega preenche e salva a sua própria resposta. Nenhum campo é obrigatório.
+A resposta institucional que existia na versão anterior agora é a resposta de **Gilmar Souza Santos**.
 
 ## Arquivos
 - `index.html`, `styles.css`, `app.js`: a página.
-- `questionario.js`: as perguntas, incluindo 8 espaços para produtos de dados. O formulário oficial aceita 5; os produtos 6 a 8 devem ser transcritos em B3b.
-- `exemplo.js`: resposta-base usada na carga inicial do banco e como referência quando o banco não está acessível.
-- `criar_banco_ibge.sql`: script do banco.
+- `questionario.js`: as perguntas (com 8 espaços para produtos; os produtos 6 a 8 vão para B3b no formulário oficial).
+- `exemplo.js`: resposta-base da Unidade, usada pelo script SQL numa instalação nova. A página não usa este arquivo.
+- `criar_banco_ibge.sql`: script do banco (versão 3).
 
-## Instalação
+## Atualização (é necessário rodar o SQL)
 1. No Supabase (projeto `ibge`), abra SQL Editor > New query, cole `criar_banco_ibge.sql` e clique em Run.
-   - O script cria a resposta oficial (chave `embrapa-mandioca-fruticultura`) e a tabela `historico_ajustes`.
-   - Se a versão anterior do script já tiver sido executada, a linha de exemplo é reaproveitada e a versão antiga fica guardada no histórico.
-   - Executar o script de novo não apaga ajustes já confirmados.
-2. Abra ou publique `index.html` (GitHub Pages, Netlify, servidor interno etc.).
+   - A resposta da versão 2 é atribuída a Gilmar Souza Santos. Nada é apagado e o histórico continua.
+   - Respostas de teste da versão 1, se houver, ficam arquivadas (ocultas na página, mas preservadas no banco).
+   - A página volta a poder criar questionários; continua sem poder apagar.
+2. Substitua `index.html`, `app.js`, `styles.css` e `questionario.js`. Recarregue a página com Ctrl+F5.
+   - Se aparecer o aviso “banco ainda está na versão anterior”, o passo 1 ainda não foi feito.
 
-## Como funciona
-- **Editar:** as perguntas alteradas ficam com borda laranja e mostram a versão confirmada, com o botão “desfazer”. As abas com alterações exibem um ponto laranja. O que ainda não foi confirmado fica guardado neste navegador.
-- **Revisar e confirmar:** mostra o quadro “antes → depois”, pede o seu nome (obrigatório) e um comentário (opcional) e grava a nova versão no banco e no histórico.
-  - Se outra pessoa tiver confirmado mudanças nas mesmas perguntas depois que você abriu a página, aparece um aviso antes de gravar.
-- **Resultados:** traz a resposta atual (indicando quem ajustou cada pergunta), o histórico de ajustes com os detalhes de cada um e um resumo por pessoa. É possível exportar CSV da resposta e do histórico.
-
-## Segurança
-- A página não consegue criar outras respostas nem apagar nada. Só lê e edita a resposta oficial e acrescenta registros ao histórico.
-- Qualquer pessoa com o link pode editar. Por isso o histórico guarda cada versão completa: uma versão anterior pode ser restaurada pelo SQL Editor (veja o comando no final do script).
+## Uso
+- **Formulário:** abre em branco. Informe o nome, preencha o que souber e clique em “💾 Salvar minha resposta”. Depois de salvar, novos cliques em Salvar atualizam a mesma resposta. “＋ Novo questionário” limpa o formulário para outra pessoa.
+- **Aba 📋 Respostas:**
+  - **Quem respondeu:** tabela com cada respondente e o percentual respondido por seção. Passe o mouse para ver os códigos das perguntas. Clique no nome para ver a resposta completa, com opções de editar e exportar CSV.
+  - **Perguntas respondidas:** para cada pergunta, quantas pessoas responderam e quem.
+  - **Comparativo:** respostas lado a lado, com consensos e divergências.
+  - **Histórico:** quem salvou o quê e quando, com filtros por pessoa, pergunta e período.

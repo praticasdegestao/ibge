@@ -1,15 +1,24 @@
 -- =====================================================================
 -- Script do banco – Questionário "Mapeamento dos produtores de dados" (IBGE/ENCE)
--- RESPOSTA ÚNICA: Embrapa Mandioca e Fruticultura, com histórico de ajustes
+-- VERSÃO 3: vários respondentes (um questionário por pessoa) + histórico
 -- Projeto Supabase: ibge  (id: wpyqlxjtocydnbpupefm)
 -- Como usar: Supabase > SQL Editor > New query > colar tudo e clicar em Run.
--- Pode ser executado mais de uma vez: nunca sobrescreve ajustes já confirmados.
+--
+-- O que muda em relação à versão anterior (resposta única):
+--   • a resposta institucional que estava no banco passa a ser a resposta de
+--     Gilmar Souza Santos (nada é apagado; o histórico de ajustes é mantido);
+--   • a página volta a poder CRIAR novos questionários (um por pessoa) e editar
+--     os existentes; continua sem poder apagar;
+--   • respostas de teste da 1ª versão do script ficam ARQUIVADAS (invisíveis
+--     na página, mas preservadas no banco);
+--   • nova coluna "arquivada" e novas regras de acesso (RLS).
+-- Pode ser executado mais de uma vez sem perder dados.
 -- =====================================================================
 
--- 1) Tabela de respostas ------------------------------------------------
+-- 1) Tabelas ---------------------------------------------------------------
 create table if not exists public.respostas_questionario (
     id                 uuid primary key default gen_random_uuid(),
-    nome_respondente   text,                               -- quem confirmou o último ajuste
+    nome_respondente   text,
     instituicao        text,
     unidade            text,
     respostas          jsonb not null default '{}'::jsonb,
@@ -21,26 +30,28 @@ create table if not exists public.respostas_questionario (
 alter table public.respostas_questionario add column if not exists instituicao text;
 alter table public.respostas_questionario add column if not exists unidade text;
 alter table public.respostas_questionario add column if not exists percentual smallint default 0;
-alter table public.respostas_questionario add column if not exists chave text;
+alter table public.respostas_questionario add column if not exists chave text;        -- legado da versão 2
+alter table public.respostas_questionario add column if not exists arquivada boolean not null default false;
 create unique index if not exists uq_resp_chave on public.respostas_questionario (chave) where chave is not null;
+create index if not exists idx_resp_nome  on public.respostas_questionario (nome_respondente);
+create index if not exists idx_resp_atual on public.respostas_questionario (atualizado_em desc);
 
-comment on column public.respostas_questionario.chave is 'Identificador da resposta oficial. A página só lê e edita a linha com chave = embrapa-mandioca-fruticultura';
-comment on column public.respostas_questionario.nome_respondente is 'Nome de quem confirmou o último ajuste';
+comment on column public.respostas_questionario.nome_respondente is 'Nome de quem respondeu este questionário';
+comment on column public.respostas_questionario.arquivada is 'true = oculta na página (ex.: testes antigos); nada é apagado';
 
--- 2) Histórico de ajustes -------------------------------------------------
 create table if not exists public.historico_ajustes (
     id               uuid primary key default gen_random_uuid(),
     resposta_id      uuid not null references public.respostas_questionario(id) on delete cascade,
-    nome_respondente text,
+    nome_respondente text,                                 -- quem salvou
     comentario       text,
-    alteracoes       jsonb not null default '[]'::jsonb,  -- [{id, codigo, pergunta, secao, antes, depois}]
+    alteracoes       jsonb not null default '[]'::jsonb,   -- [{id, codigo, pergunta, secao, antes, depois}]
     qtd_alteracoes   int default 0,
-    respostas_depois jsonb,                               -- cópia completa após o ajuste (permite restaurar versões)
+    respostas_depois jsonb,                                -- cópia completa após o salvamento
     criado_em        timestamptz not null default now()
 );
 create index if not exists idx_hist_resp on public.historico_ajustes (resposta_id, criado_em desc);
 
--- 3) "atualizado_em" automático ------------------------------------------
+-- 2) "atualizado_em" automático --------------------------------------------
 create or replace function public.fn_set_atualizado_em()
 returns trigger language plpgsql set search_path = public as $$
 begin
@@ -52,38 +63,10 @@ drop trigger if exists trg_resp_atualizado on public.respostas_questionario;
 create trigger trg_resp_atualizado before update on public.respostas_questionario
     for each row execute function public.fn_set_atualizado_em();
 
--- 4) Segurança: só a resposta oficial pode ser lida e editada -------------
-alter table public.respostas_questionario enable row level security;
-alter table public.historico_ajustes      enable row level security;
-
-drop policy if exists "anon_insere" on public.respostas_questionario;   -- versão anterior permitia novas respostas
-drop policy if exists "anon_le"     on public.respostas_questionario;
-drop policy if exists "anon_edita"  on public.respostas_questionario;
-
-create policy "anon_le" on public.respostas_questionario
-    for select to anon, authenticated using (chave = 'embrapa-mandioca-fruticultura');
-create policy "anon_edita" on public.respostas_questionario
-    for update to anon, authenticated
-    using (chave = 'embrapa-mandioca-fruticultura') with check (chave = 'embrapa-mandioca-fruticultura');
-
-revoke insert, delete on public.respostas_questionario from anon, authenticated;
-grant select, update on public.respostas_questionario to anon, authenticated;
-
-drop policy if exists "hist_le"    on public.historico_ajustes;
-drop policy if exists "hist_insere" on public.historico_ajustes;
-create policy "hist_le" on public.historico_ajustes
-    for select to anon, authenticated using (true);
-create policy "hist_insere" on public.historico_ajustes
-    for insert to anon, authenticated
-    with check (exists (select 1 from public.respostas_questionario r
-                        where r.id = resposta_id and r.chave = 'embrapa-mandioca-fruticultura'));
-revoke update, delete on public.historico_ajustes from anon, authenticated;
-grant select, insert on public.historico_ajustes to anon, authenticated;
-
--- 5) Carga da resposta oficial (somente se ainda não existir) ---------------
-do $carga$
+-- 3) Migração (executa só uma vez) ------------------------------------------
+do $mig$
 declare
-    v_base  jsonb := $json${
+    v_base jsonb := $json${
  "T1": [
   "Estou ciente"
  ],
@@ -390,54 +373,112 @@ declare
  "F7": "Sim",
  "F8": "Sugere-se incluir pergunta específica sobre dados de pesquisa científica (repositórios de dados experimentais) como fonte alternativa para estatísticas agropecuárias."
 }$json$::jsonb;
-    v_id    uuid;
-    v_antigo record;
+    v_id   uuid;
 begin
-    if exists (select 1 from public.respostas_questionario where chave = 'embrapa-mandioca-fruticultura') then
-        raise notice 'Resposta oficial já existe: mantida como está (ajustes preservados).';
+    -- 3a) Vinha da versão 2 (resposta única): atribui a resposta a Gilmar Souza Santos
+    select id into v_id from public.respostas_questionario where chave = 'embrapa-mandioca-fruticultura';
+    if found then
+        update public.respostas_questionario set arquivada = true
+         where chave is null and arquivada = false;                -- testes da versão 1
+        update public.respostas_questionario
+           set nome_respondente = 'Gilmar Souza Santos', chave = null, arquivada = false
+         where id = v_id;
+        insert into public.historico_ajustes (resposta_id, nome_respondente, comentario, alteracoes, qtd_alteracoes)
+        values (v_id, 'Sistema', 'Resposta institucional (versão única) registrada como resposta de Gilmar Souza Santos', '[]'::jsonb, 0);
+        raise notice 'Migração v2 → v3 concluída: resposta atribuída a Gilmar Souza Santos.';
         return;
     end if;
 
-    -- Reaproveita a linha de exemplo criada pela versão anterior do script, guardando-a no histórico
-    select * into v_antigo from public.respostas_questionario
-     where nome_respondente = 'EXEMPLO – Embrapa Mandioca e Fruticultura'
-     order by criado_em limit 1;
-
-    if found then
-        v_id := v_antigo.id;
-        insert into public.historico_ajustes (resposta_id, nome_respondente, comentario, alteracoes, qtd_alteracoes, respostas_depois)
-        values (v_id, 'Sistema', 'Cópia de segurança da versão de exemplo anterior, antes da carga da resposta oficial', '[]'::jsonb, 0, v_antigo.respostas);
-        update public.respostas_questionario
-           set chave = 'embrapa-mandioca-fruticultura', nome_respondente = 'Carga inicial', respostas = v_base,
-               instituicao = v_base->>'A1', unidade = v_base->>'A2'
-         where id = v_id;
-    else
-        insert into public.respostas_questionario (chave, nome_respondente, instituicao, unidade, respostas)
-        values ('embrapa-mandioca-fruticultura', 'Carga inicial', v_base->>'A1', v_base->>'A2', v_base)
-        returning id into v_id;
+    -- 3b) Já existe a resposta de Gilmar Souza Santos: nada a fazer
+    if exists (select 1 from public.respostas_questionario where nome_respondente = 'Gilmar Souza Santos') then
+        raise notice 'Resposta de Gilmar Souza Santos já existe: nada alterado.';
+        return;
     end if;
 
+    -- 3c) Vinha da versão 1 (linha de exemplo) ou instalação nova
+    select id into v_id from public.respostas_questionario
+     where nome_respondente = 'EXEMPLO – Embrapa Mandioca e Fruticultura' order by criado_em limit 1;
+    if found then
+        update public.respostas_questionario set arquivada = true where id <> v_id and arquivada = false;
+        insert into public.historico_ajustes (resposta_id, nome_respondente, comentario, respostas_depois)
+        select id, 'Sistema', 'Cópia de segurança da versão de exemplo anterior', respostas
+          from public.respostas_questionario where id = v_id;
+        update public.respostas_questionario
+           set nome_respondente = 'Gilmar Souza Santos', respostas = v_base, instituicao = v_base->>'A1', unidade = v_base->>'A2'
+         where id = v_id;
+    else
+        insert into public.respostas_questionario (nome_respondente, instituicao, unidade, respostas)
+        values ('Gilmar Souza Santos', v_base->>'A1', v_base->>'A2', v_base)
+        returning id into v_id;
+    end if;
     insert into public.historico_ajustes (resposta_id, nome_respondente, comentario, alteracoes, qtd_alteracoes, respostas_depois)
-    values (v_id, 'Carga inicial', 'Resposta-base da Embrapa Mandioca e Fruticultura (8 produtos de dados) carregada para revisão da equipe', '[]'::jsonb, 0, v_base);
+    values (v_id, 'Carga inicial', 'Resposta de Gilmar Souza Santos carregada a partir da resposta-base da Unidade', '[]'::jsonb, 0, v_base);
 end;
-$carga$;
+$mig$;
 
 update public.respostas_questionario
    set percentual = 98, secoes_preenchidas = array['inicio','A','A10','B','Bp','Bq','C','D','E','F']
- where chave = 'embrapa-mandioca-fruticultura' and percentual = 0;
+ where nome_respondente = 'Gilmar Souza Santos' and coalesce(percentual, 0) = 0;
 
--- 6) Visão de acompanhamento ---------------------------------------------
+-- 4) Regras de acesso (RLS) -------------------------------------------------
+-- A página (chave publicável, papel "anon") pode: ler, criar e editar
+-- questionários não arquivados; ler e acrescentar histórico. Não pode apagar.
+alter table public.respostas_questionario enable row level security;
+alter table public.historico_ajustes      enable row level security;
+
+drop policy if exists "anon_le"     on public.respostas_questionario;
+drop policy if exists "anon_insere" on public.respostas_questionario;
+drop policy if exists "anon_edita"  on public.respostas_questionario;
+
+create policy "anon_le" on public.respostas_questionario
+    for select to anon, authenticated using (arquivada = false);
+create policy "anon_insere" on public.respostas_questionario
+    for insert to anon, authenticated with check (arquivada = false and chave is null);
+create policy "anon_edita" on public.respostas_questionario
+    for update to anon, authenticated
+    using (arquivada = false) with check (arquivada = false and chave is null);
+
+grant select, insert, update on public.respostas_questionario to anon, authenticated;
+revoke delete on public.respostas_questionario from anon, authenticated;
+
+drop policy if exists "hist_le"     on public.historico_ajustes;
+drop policy if exists "hist_insere" on public.historico_ajustes;
+create policy "hist_le" on public.historico_ajustes
+    for select to anon, authenticated
+    using (exists (select 1 from public.respostas_questionario r where r.id = resposta_id and r.arquivada = false));
+create policy "hist_insere" on public.historico_ajustes
+    for insert to anon, authenticated
+    with check (exists (select 1 from public.respostas_questionario r where r.id = resposta_id and r.arquivada = false));
+grant select, insert on public.historico_ajustes to anon, authenticated;
+revoke update, delete on public.historico_ajustes from anon, authenticated;
+
+-- 5) Visões para consulta no SQL Editor -------------------------------------
 drop view if exists public.vw_resumo_respostas;
-create or replace view public.vw_historico_ajustes with (security_invoker = true) as
-select h.criado_em, h.nome_respondente, h.qtd_alteracoes, h.comentario,
+create view public.vw_resumo_respostas with (security_invoker = true) as
+select r.id,
+       coalesce(nullif(trim(r.nome_respondente), ''), '(sem nome)') as respondente,
+       r.percentual,
+       (select count(*) from jsonb_object_keys(r.respostas) k where k not like '%__outro')::int as itens_respondidos,
+       r.secoes_preenchidas,
+       r.criado_em, r.atualizado_em
+from public.respostas_questionario r
+where r.arquivada = false
+order by r.atualizado_em desc;
+
+drop view if exists public.vw_historico_ajustes;
+create view public.vw_historico_ajustes with (security_invoker = true) as
+select h.criado_em, h.nome_respondente as quem_salvou, r.nome_respondente as resposta_de,
+       h.qtd_alteracoes, h.comentario,
        (select string_agg(a->>'codigo', ', ') from jsonb_array_elements(h.alteracoes) a) as perguntas
 from public.historico_ajustes h
+join public.respostas_questionario r on r.id = h.resposta_id
 order by h.criado_em desc;
-grant select on public.vw_historico_ajustes to anon, authenticated;
 
--- Opcional: apagar respostas de teste criadas pela versão anterior (ficam invisíveis à página).
--- delete from public.respostas_questionario where chave is null;
+grant select on public.vw_resumo_respostas, public.vw_historico_ajustes to anon, authenticated;
 
--- Para restaurar uma versão anterior (painel do Supabase):
--- update public.respostas_questionario r set respostas = h.respostas_depois
---   from public.historico_ajustes h where h.id = '<id do histórico>' and r.id = h.resposta_id;
+-- Consultas úteis -----------------------------------------------------------
+-- select * from vw_resumo_respostas;
+-- select * from vw_historico_ajustes;
+-- Ver respostas arquivadas:   select id, nome_respondente, criado_em from respostas_questionario where arquivada;
+-- Desarquivar uma resposta:  update respostas_questionario set arquivada = false where id = '<id>';
+-- Arquivar (ocultar) uma:    update respostas_questionario set arquivada = true  where id = '<id>';
