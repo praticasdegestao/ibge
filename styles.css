@@ -61,13 +61,18 @@ body {
 .btn-pri:hover { filter: brightness(1.05); }
 .btn-sec { background: rgba(255,255,255,.16); color: inherit; }
 .btn-sec:hover { background: rgba(255,255,255,.28); }
+.btn-hist { background: #2dd4bf; color: #134e4a; }
+.btn-hist:hover { filter: brightness(1.06); }
+.menu button[data-secao="resultados"] { margin-left: auto; background: rgba(45,212,191,.25); color: #fff; }
+.menu button[data-secao="resultados"].ativo { background: var(--fundo); color: var(--texto); }
+.filtros input[type=text], .filtros input[type=date] { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1.5px solid var(--borda); font-weight: 400; }
 main .btn-sec, .modal .btn-sec { background: #eef2ff; color: #3730a3; }
 main .btn-sec:hover, .modal .btn-sec:hover { background: #e0e7ff; }
 .btn-mini { padding: 5px 10px; font-size: 12.5px; border-radius: 8px; }
 
 /* ---------- Menu ---------- */
 .menu {
-  display: flex; gap: 4px; padding: 0 16px; overflow-x: auto; scrollbar-width: thin;
+  display: flex; flex-wrap: wrap; gap: 2px 4px; padding: 0 16px;
   background: rgba(15, 23, 42, .28);
 }
 .menu button {

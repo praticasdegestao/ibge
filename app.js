@@ -110,6 +110,11 @@ function renderMenu() {
     menu.appendChild(b);
   });
 }
+function abrirHistorico() {
+  irPara("resultados");
+  $$(".sub-aba").forEach(x => x.classList.toggle("ativa", x.dataset.sub === "historico"));
+  ["resposta", "historico", "pessoas"].forEach(k => $(`#sub-${k}`).hidden = k !== "historico");
+}
 function irPara(id) {
   $$("#menu button").forEach(b => b.classList.toggle("ativo", b.dataset.secao === id));
   $$(".secao").forEach(s => s.hidden = s.dataset.secao !== id);
@@ -465,6 +470,7 @@ function renderResultados() {
   const pessoas = {};
   hist.forEach(h => {
     const nome = h.nome_respondente || "(sem nome)";
+    if (["Carga inicial", "Sistema"].includes(nome)) return;
     pessoas[nome] ??= { ajustes: 0, perguntas: new Set(), ultimo: h.criado_em };
     pessoas[nome].ajustes++;
     (h.alteracoes || []).forEach(a => pessoas[nome].perguntas.add(a.codigo));
@@ -486,18 +492,42 @@ function renderResultados() {
   renderRespostaAtual();
 
   // Histórico
-  $("#tabela-historico tbody").innerHTML = hist.map(h => `<tr>
-      <td>${dataBR(h.criado_em)}</td>
-      <td class="nome">${esc(h.nome_respondente || "(sem nome)")}</td>
-      <td>${h.qtd_alteracoes ?? (h.alteracoes || []).length} · <small>${esc((h.alteracoes || []).slice(0, 8).map(a => a.codigo).join(", "))}${(h.alteracoes || []).length > 8 ? "…" : ""}</small></td>
-      <td>${esc(h.comentario || "")}</td>
-      <td class="acoes"><button class="btn btn-sec btn-mini" data-hist="${h.id}">👁 Detalhes</button></td></tr>`).join("");
-  $("#hist-vazio").hidden = hist.length > 0;
+  const selP = $("#filtro-pessoa"), atualP = selP.value;
+  const nomes = [...new Set(hist.map(h => h.nome_respondente || "(sem nome)"))].sort((a, b) => a.localeCompare(b, "pt-BR"));
+  selP.innerHTML = `<option value="">Todas</option>` + nomes.map(n => `<option ${n === atualP ? "selected" : ""}>${esc(n)}</option>`).join("");
+  renderHistorico();
 
   // Por pessoa
   $("#tabela-pessoas tbody").innerHTML = Object.entries(pessoas).sort((a, b) => b[1].ajustes - a[1].ajustes).map(([n, p]) =>
     `<tr><td class="nome">${esc(n)}</td><td>${p.ajustes}</td><td><small>${esc([...p.perguntas].join(", "))}</small></td><td>${dataBR(p.ultimo)}</td></tr>`).join("")
     || `<tr><td colspan="4" class="vazio">Nenhum ajuste confirmado ainda.</td></tr>`;
+}
+
+const SISTEMA = ["Carga inicial", "Sistema"];
+function renderHistorico() {
+  const pessoa = $("#filtro-pessoa").value;
+  const cod = $("#filtro-codigo").value.trim().toLowerCase().replace(/\s+/g, "");
+  const de = $("#filtro-de").value, ate = $("#filtro-ate").value;
+  const semSistema = $("#filtro-sistema").checked;
+  const lista = estado.historico.filter(h => {
+    const nome = h.nome_respondente || "(sem nome)";
+    const dia = new Date(h.criado_em).toLocaleDateString("sv-SE");   // AAAA-MM-DD no fuso local
+    if (pessoa && nome !== pessoa) return false;
+    if (semSistema && SISTEMA.includes(nome)) return false;
+    if (de && dia < de) return false;
+    if (ate && dia > ate) return false;
+    if (cod && !cod.split(",").some(c => c && (h.alteracoes || []).some(a => String(a.codigo).toLowerCase().startsWith(c)))) return false;
+    return true;
+  });
+  $("#tabela-historico tbody").innerHTML = lista.map(h => `<tr>
+      <td>${dataBR(h.criado_em)}</td>
+      <td class="nome">${esc(h.nome_respondente || "(sem nome)")}</td>
+      <td>${h.qtd_alteracoes ?? (h.alteracoes || []).length} · <small>${esc((h.alteracoes || []).slice(0, 8).map(a => a.codigo).join(", "))}${(h.alteracoes || []).length > 8 ? "…" : ""}</small></td>
+      <td>${esc(h.comentario || "")}</td>
+      <td class="acoes"><button class="btn btn-sec btn-mini" data-hist="${h.id}">👁 Detalhes</button></td></tr>`).join("");
+  const vazio = $("#hist-vazio");
+  vazio.hidden = lista.length > 0;
+  vazio.textContent = estado.historico.length ? "Nenhum ajuste com os filtros atuais." : (estado.online ? "Nenhum ajuste confirmado ainda." : "Histórico indisponível: sem acesso ao banco.");
 }
 
 function renderRespostaAtual() {
@@ -560,6 +590,9 @@ function toast(msg, tipo = "") {
 function ligarEventos() {
   $("#btn-revisar").addEventListener("click", revisar);
   $("#btn-descartar").addEventListener("click", descartar);
+  $("#btn-historico").addEventListener("click", abrirHistorico);
+  ["#filtro-pessoa", "#filtro-codigo", "#filtro-de", "#filtro-ate", "#filtro-sistema"].forEach(id =>
+    $(id).addEventListener(id === "#filtro-codigo" ? "input" : "change", renderHistorico));
   $("#nome-respondente").addEventListener("input", salvarRascunho);
   $("#btn-atualizar").addEventListener("click", carregarResultados);
   $("#btn-csv").addEventListener("click", exportarResposta);

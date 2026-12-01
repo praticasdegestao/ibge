@@ -33,6 +33,7 @@
       <span id="progresso-texto">0%</span>
     </div>
     <span id="pendentes" class="modo">Sem alterações pendentes</span>
+    <button class="btn btn-hist" id="btn-historico" title="Ver quem alterou o quê">🕑 Histórico de alterações</button>
     <button class="btn btn-sec" id="btn-descartar" title="Voltar à versão confirmada no banco">↺ Descartar</button>
     <button class="btn btn-pri" id="btn-revisar">✔ Revisar e confirmar ajustes</button>
   </div>
@@ -76,6 +77,13 @@
     </div>
 
     <div id="sub-historico" class="cartao" hidden>
+      <div class="filtros">
+        <label>Pessoa <select id="filtro-pessoa"><option value="">Todas</option></select></label>
+        <label>Pergunta (código) <input type="text" id="filtro-codigo" placeholder="ex.: A8, B3.6" size="12"></label>
+        <label>De <input type="date" id="filtro-de"></label>
+        <label>Até <input type="date" id="filtro-ate"></label>
+        <label class="chk"><input type="checkbox" id="filtro-sistema"> Ocultar cargas do sistema</label>
+      </div>
       <div class="tabela-wrap">
         <table class="tabela" id="tabela-historico">
           <thead><tr><th>Data</th><th>Quem ajustou</th><th>Alterações</th><th>Comentário</th><th></th></tr></thead>
