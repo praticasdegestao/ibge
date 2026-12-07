@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Embrapa Mandioca e Fruticultura – Mapeamento dos produtores de dados (IBGE)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+
+<header class="topo">
+  <div class="topo-linha">
+    <div class="marca">
+      <div class="marca-logo">🍍</div>
+      <div>
+        <h1>Embrapa Mandioca e Fruticultura · Mapeamento dos produtores de dados</h1>
+        <p>Cada colega preenche e salva a sua resposta ao questionário IBGE/ENCE (Projeto BRA/23/023). As respostas são consolidadas em “📋 Questionários respondidos”. Nenhum campo é obrigatório.</p>
+      </div>
+    </div>
+    <div class="topo-acoes">
+      <span id="status-db" class="status-db">● conectando…</span>
+    </div>
+  </div>
+
+  <div class="barra-respondente">
+    <label for="nome-respondente">👤 Nome do respondente</label>
+    <input id="nome-respondente" type="text" placeholder="Seu nome">
+    <div class="progresso-geral" title="Preenchimento das perguntas visíveis">
+      <div class="progresso-trilha"><div id="progresso-barra" class="progresso-barra"></div></div>
+      <span id="progresso-texto">0%</span>
+    </div>
+    <span id="modo-edicao" class="modo">Novo questionário</span>
+    <button class="btn btn-sec" id="btn-novo" title="Começar um questionário em branco">＋ Novo questionário</button>
+    <button class="btn btn-pri" id="btn-salvar">💾 Salvar minha resposta</button>
+  </div>
+
+  <nav class="menu" id="menu" aria-label="Seções do questionário"></nav>
+</header>
+
+<main id="conteudo">
+  <div id="aviso-banco" class="faixa-aviso" hidden></div>
+  <div id="secoes"></div>
+
+  <!-- ===================== RESPOSTAS ===================== -->
+  <section class="secao" id="secao-resultados" data-secao="resultados" hidden>
+    <div class="secao-cabecalho" style="--accent:#0f766e">
+      <div class="secao-icone">📋</div>
+      <div>
+        <h2>Questionários respondidos</h2>
+        <p>Quem respondeu e o que cada pessoa preencheu. Clique no nome para ver a resposta completa.</p>
+      </div>
+      <div class="secao-acoes">
+        <button class="btn btn-sec" id="btn-atualizar">⟳ Atualizar</button>
+        <button class="btn btn-sec" id="btn-csv">⬇ CSV das respostas</button>
+      </div>
+    </div>
+
+    <div class="kpis" id="kpis"></div>
+
+    <div class="sub-abas">
+      <button class="sub-aba ativa" data-sub="resumo">👥 Quem respondeu</button>
+      <button class="sub-aba" data-sub="cobertura">🧩 Perguntas respondidas</button>
+      <button class="sub-aba" data-sub="comparativo">🔀 Comparativo</button>
+      <button class="sub-aba" data-sub="historico">🕑 Histórico</button>
+    </div>
+
+    <!-- Resumo por respondente -->
+    <div id="sub-resumo" class="cartao">
+      <div class="tabela-wrap">
+        <table class="tabela resumo" id="tabela-resumo"></table>
+      </div>
+      <p class="vazio" id="resumo-vazio" hidden>Nenhum questionário salvo ainda.</p>
+      <p class="nota">Células: percentual das perguntas respondidas em cada seção (passe o mouse para ver os códigos).</p>
+    </div>
+
+    <!-- Cobertura por pergunta -->
+    <div id="sub-cobertura" class="cartao" hidden>
+      <p class="nota">Cada etiqueta é uma pergunta; o número indica quantas pessoas a responderam. Passe o mouse para ver os nomes.</p>
+      <div id="cobertura"></div>
+    </div>
+
+    <!-- Comparativo -->
+    <div id="sub-comparativo" class="cartao" hidden>
+      <div class="filtros">
+        <label>Seção <select id="filtro-secao-comp"></select></label>
+        <label class="chk"><input type="checkbox" id="filtro-divergentes"> Somente divergências</label>
+        <div class="legenda">
+          <span class="tag tag-ok">consenso</span><span class="tag tag-div">divergência</span><span class="tag tag-unico">1 resposta</span>
+        </div>
+      </div>
+      <div id="escolha-respondentes" class="escolha-resp"></div>
+      <div class="tabela-wrap"><table class="tabela comparativo" id="tabela-comparativo"></table></div>
+    </div>
+
+    <!-- Histórico -->
+    <div id="sub-historico" class="cartao" hidden>
+      <div class="filtros">
+        <label>Quem salvou <select id="filtro-pessoa"><option value="">Todos</option></select></label>
+        <label>Pergunta (código) <input type="text" id="filtro-codigo" placeholder="ex.: A8, B3.6" size="12"></label>
+        <label>De <input type="date" id="filtro-de"></label>
+        <label>Até <input type="date" id="filtro-ate"></label>
+        <label class="chk"><input type="checkbox" id="filtro-sistema" checked> Ocultar registros do sistema</label>
+      </div>
+      <div class="tabela-wrap">
+        <table class="tabela" id="tabela-historico">
+          <thead><tr><th>Data</th><th>Quem salvou</th><th>Resposta de</th><th>Alterações</th><th>Comentário</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="vazio" id="hist-vazio" hidden>Nenhum registro.</p>
+    </div>
+  </section>
+</main>
+
+<!-- Modal -->
+<div class="modal" id="modal" hidden>
+  <div class="modal-caixa">
+    <div class="modal-topo">
+      <h3 id="modal-titulo">Detalhes</h3>
+      <button class="btn btn-sec" id="modal-fechar">✕</button>
+    </div>
+    <div class="modal-corpo" id="modal-corpo"></div>
+    <div class="modal-rodape" id="modal-rodape" hidden></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="questionario.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
