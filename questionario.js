@@ -155,15 +155,15 @@ const SECOES = [
       { id: "B2f", code: "B2f", label: "Áreas temáticas – domínio “Informação geocientífica”", type: "checkbox", req: true, cols: 2,
         options: ["Cartografia de referência e bases topográficas", "Limites e divisão territorial", "Redes geodésicas e redes de referência cadastral",
           "Imagens de satélite, ortofotos e aerolevantamentos", "Uso e cobertura da terra", "Geologia, solos e relevo", "Recursos hídricos",
-          "Cadastro territorial e fundiário", "Endereços e geocodificação", "Não se aplica"] },
-      { id: "B3", code: "B3", label: "A sua instituição produz, mantém ou divulga dados estatísticos ou geocientíficos?", type: "radio", options: SIM_NAO_NS, req: true, inline: true,
-        help: "Se “Não” ou “Não sabe informar”, o formulário oficial pula os produtos e as práticas (B3.1 a B7)." }
+          "Cadastro territorial e fundiário", "Endereços e geocodificação", "Não se aplica"] }
     ]
   },
   {
     id: "Bp", titulo: "B · Produtos", icone: "📦", cor: "#84cc16",
-    descricao: "B3a – Até cinco principais produtos vão para o formulário oficial (Produtos 1 a 5). Os Produtos 6 a 8 ficam registrados aqui e são transcritos em B3b.",
+    descricao: "B3 – Informe se a instituição produz dados; com “Sim”, liste os produtos (B3a). Até cinco principais produtos vão para o formulário oficial (Produtos 1 a 5). Os Produtos 6 a 8 ficam registrados aqui e são transcritos em B3b.",
     perguntas: [
+      { id: "B3", code: "B3", label: "A sua instituição produz, mantém ou divulga dados estatísticos ou geocientíficos?", type: "radio", options: SIM_NAO_NS, req: true, inline: true,
+        help: "Se “Não” ou “Não sabe informar”, o formulário oficial pula os produtos e as práticas (B3.1 a B7). Os Produtos abaixo só aparecem com “Sim”." },
       ...produto(1), ...produto(2), ...produto(3), ...produto(4), ...produto(5), ...produto(6), ...produto(7), ...produto(8),
       { id: "B3b_t", type: "divider", label: "Outros produtos", cond: { q: "B3", in: ["Sim"] } },
       { id: "B3b", code: "B3b", label: "Outros produtos de dados ou informação da instituição, além dos cinco acima", type: "textarea", cond: { q: "B3", in: ["Sim"] },
